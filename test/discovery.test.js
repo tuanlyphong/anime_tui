@@ -197,9 +197,172 @@ test("domain discovery accepts a completed redirect even if its landing page is 
   `);
 });
 
+test("live domain cache expires in memory and re-resolves", async (t) => {
+  await isolated(t, `
+    let now = Date.now();
+    Date.now = () => now;
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls += 1;
+      const response = new Response(null, {status:403});
+      Object.defineProperties(response, {
+        url:{value:"https://live" + calls + ".example/"},
+        redirected:{value:true},
+      });
+      return response;
+    };
+    const { getLiveDomain } = await import("./lib/http.js");
+    assert.equal(await getLiveDomain(), "https://live1.example");
+    assert.equal(await getLiveDomain(), "https://live1.example");
+    assert.equal(calls, 1);
+    now += 61 * 60 * 1000;
+    assert.equal(await getLiveDomain(), "https://live2.example");
+    assert.equal(calls, 2);
+  `);
+});
+
+test("HTTP client re-resolves the live domain when a request fails", async (t) => {
+  await isolated(t, `
+    import fs from "node:fs/promises";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://dead.example", updated:Date.now()}));
+    const visited = [];
+    globalThis.fetch = async (url) => {
+      visited.push(String(url));
+      if (String(url).startsWith("https://dead.example/")) {
+        const error = new TypeError("fetch failed");
+        error.cause = Object.assign(new Error("getaddrinfo ENOTFOUND dead.example"),
+          {code:"ENOTFOUND"});
+        throw error;
+      }
+      if (String(url) === "https://animevietsub.fan") {
+        const response = new Response(null, {status:403});
+        Object.defineProperties(response, {
+          url:{value:"https://live.example/"}, redirected:{value:true},
+        });
+        return response;
+      }
+      return new Response("<html>ok</html>", {status:200});
+    };
+    const { client } = await import("./lib/http.js");
+    const { data } = await client.get("/tim-kiem/kimi/");
+    assert.equal(data, "<html>ok</html>");
+    assert.deepEqual(visited, [
+      "https://dead.example/tim-kiem/kimi/",
+      "https://animevietsub.fan",
+      "https://live.example/tim-kiem/kimi/",
+    ]);
+  `);
+});
+
+test("episode discovery refreshes a rotated domain after navigation fails", async (t) => {
+  await isolated(t, `
+    import fs from "node:fs/promises";
+    import { chromium } from "playwright";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://dead.example", updated:Date.now()}));
+    const visited = [];
+    let resolved = false;
+    globalThis.fetch = async (url) => {
+      if (String(url) !== "https://animevietsub.fan") throw new Error("unexpected fetch " + url);
+      const response = new Response(null, {status:403});
+      Object.defineProperties(response, {
+        url:{value:"https://live.example/"}, redirected:{value:true},
+      });
+      resolved = true;
+      return response;
+    };
+    const row = {title:"05", name:"Tập 05", url:"https://live.example/tap-05-123.html"};
+    chromium.launch = async () => ({
+      newPage: async () => ({
+        route:async()=>{},
+        goto:async(url)=>{
+          visited.push(url);
+          if (!resolved) throw new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at " + url);
+          return {ok:()=>true, status:()=>200};
+        },
+        waitForSelector:async()=>{}, evaluate:async()=>[row],
+      }),
+      close:async()=>{},
+    });
+    const { episodes } = await import("./lib/episodes.js");
+    assert.deepEqual(await episodes("https://old.example/phim/kimi/"), [row]);
+    assert.deepEqual(visited, [
+      "https://dead.example/phim/kimi/xem-phim.html",
+      "https://live.example/phim/kimi/xem-phim.html",
+    ]);
+  `);
+});
+
+test("episode discovery uses the resolved live domain", async (t) => {
+  await isolated(t, `
+    import fs from "node:fs/promises";
+    import { chromium } from "playwright";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://live.example", updated:Date.now()}));
+    let visited;
+    chromium.launch = async () => ({
+      newPage: async () => ({route:async()=>{}, goto:async(url)=>{visited=url; return {ok:()=>true,status:()=>200};},
+        waitForSelector:async()=>{}, evaluate:async()=>[]}),
+      close:async()=>{},
+    });
+    const { episodes } = await import("./lib/episodes.js");
+    await episodes("https://dead.example/phim/kimi/");
+    assert.equal(visited, "https://live.example/phim/kimi/xem-phim.html");
+  `);
+});
+
+test("stream discovery refreshes a rotated domain after navigation fails", async (t) => {
+  await isolated(t, `
+    import fs from "node:fs/promises";
+    import { chromium } from "playwright";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://dead.example", updated:Date.now()}));
+    globalThis.document = {querySelector:()=>null, body:{innerText:"Episode"}, title:"Episode"};
+    const visited = [];
+    let resolved = false, closed = false;
+    globalThis.fetch = async (url) => {
+      if (String(url) !== "https://animevietsub.fan") throw new Error("unexpected fetch " + url);
+      const response = new Response(null, {status:403});
+      Object.defineProperties(response, {
+        url:{value:"https://live.example/"}, redirected:{value:true},
+      });
+      resolved = true;
+      return response;
+    };
+    chromium.launch = async () => ({
+      newPage: async () => ({
+        route:async()=>{},
+        goto:async(url)=>{
+          visited.push(url);
+          if (!resolved) throw new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at " + url);
+        },
+        waitForFunction:async()=>{},
+        evaluate:async(fn,arg)=>arg ? "https://abyssplayer.com/resolved" : false,
+      }),
+      close:async()=>{closed = true;},
+    });
+    const { streams } = await import("./lib/streams.js");
+    assert.equal(await streams("/phim/kimi/tap-06-124.html"), "https://abyssplayer.com/resolved");
+    assert.deepEqual(visited, [
+      "https://dead.example/phim/kimi/tap-06-124.html",
+      "https://live.example/phim/kimi/tap-06-124.html",
+    ]);
+    assert.equal(closed, true);
+  `);
+});
+
 test("episode cache survives module reloads, ignores old domains, and expires", async (t) => {
   await isolated(t, `
+    import fs from "node:fs/promises";
     import { chromium } from "playwright";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://live.example", updated:Date.now()}));
     let now = Date.now();
     Date.now = () => now;
     const row = {title:"05", name:"Tập 05", url:"https://live.example/tap-05-123.html", id:"123"};
@@ -220,7 +383,11 @@ test("episode cache survives module reloads, ignores old domains, and expires", 
 
 test("failed episode navigation reports HTTP status and closes the browser", async (t) => {
   await isolated(t, `
+    import fs from "node:fs/promises";
     import { chromium } from "playwright";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://live.example", updated:Date.now()}));
     let closed = false;
     chromium.launch = async () => ({
       newPage: async () => ({route: async () => {},
@@ -236,7 +403,11 @@ test("failed episode navigation reports HTTP status and closes the browser", asy
 
 test("episode discovery lets a browser challenge finish after an initial 403", async (t) => {
   await isolated(t, `
+    import fs from "node:fs/promises";
     import { chromium } from "playwright";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://live.example", updated:Date.now()}));
     const row = {title:"05", name:"Tập 05", url:"https://live.example/tap-05-123.html"};
     chromium.launch = async () => ({
       newPage: async () => ({route:async()=>{}, goto:async()=>({ok:()=>false,status:()=>403}),

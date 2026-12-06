@@ -138,7 +138,9 @@ six-item suggestion dropdown. Search results expire after one hour. Episode list
 so returning to episode selection does not launch another browser each time.
 Old cache entries without timestamps are refreshed automatically. Empty search
 results and failed responses are not cached; cache write failures do not block
-searching or episode discovery. To force a refresh, remove the response cache:
+searching or episode discovery. The live domain is cached for one hour; when a
+cached domain stops resolving, searches and episode/stream loads re-resolve the
+gateway and retry once automatically. To force a refresh, remove the response cache:
 
 ```bash
 rm -rf ~/.cache/anime-tui/json
