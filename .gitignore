@@ -53,3 +53,8 @@ Thumbs.db
 # package-lock.json
 # yarn.lock
 # pnpm-lock.yaml
+
+# Local Android SDK / build
+/android/Android/
+/android/.gradle/
+/android/local.properties

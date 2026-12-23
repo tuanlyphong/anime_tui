@@ -1,0 +1,6 @@
+#!/bin/bash
+#
+# Thin launcher: delegates to the gradle wrapper jar bundled with the project.
+# No system Gradle install required on the machine you build on.
+#
+exec java -jar "$(cd "$(dirname "$0")" && pwd)/gradle/wrapper/gradle-wrapper.jar" "$@"
