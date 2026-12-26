@@ -20,6 +20,10 @@ test('real browser waits for body and recovers when navigation interrupts stream
       if (req.url === '/ajax/player') {
         let body = '';
         for await (const chunk of req) body += chunk;
+        if (req.headers['user-agent'] === 'Mozilla/5.0') {
+          res.end(''); // Trigger the real browser fallback.
+          return;
+        }
         posts++;
         if (posts === 1) {
           // The page polls this counter and navigates while fetch is pending.

@@ -54,11 +54,16 @@ test('cooperative player-close cleanup leaves no grace-period timer keeping CLI 
   assert.ok(Date.now() - start < 1800, 'cooperative termination should not wait for an unused grace timer');
 });
 
-test('supplied media sink reports full delivery and cancellation explicitly', async t => {
+async function useFakeJava(t, mode) {
   const { directory, marker } = await setupFakeJava(t);
   const previous = { ...process.env };
-  Object.assign(process.env, { PATH: `${directory}:${process.env.PATH}`, FAKE_JAVA_MARKER: marker, FAKE_JAVA_MODE: 'success' });
+  Object.assign(process.env, { PATH: `${directory}:${process.env.PATH}`, FAKE_JAVA_MARKER: marker, FAKE_JAVA_MODE: mode });
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]; Object.assign(process.env, previous); });
+  return marker;
+}
+
+test('supplied media sink reports full delivery and cancellation explicitly', async t => {
+  await useFakeJava(t, 'success');
   let bytes = 0;
   const output = new Writable({ write(chunk, encoding, callback) { bytes += chunk.length; callback(); } });
   assert.deepEqual(await streamAbyss({jar:'fixture.jar',id:'episode-id',output}), {completed:true});
@@ -366,6 +371,19 @@ test("V11 V12 V20 retry resumes without duplicate bytes", async (t) => {
   assert.equal(result.stdout.subarray(0, 2 * 1024 * 1024).every((x) => x === 0x61), true);
   assert.equal(result.stdout.subarray(2 * 1024 * 1024, -4).every((x) => x === 0x62), true);
   assert.equal(result.stdout.subarray(-4).toString(), "tail");
+});
+
+test("a hung downloader resumes the same quality and ignores the partial merge", async t => {
+  const marker = await useFakeJava(t, "stall");
+  const chunks = [];
+  const output = new Writable({ write(chunk, encoding, cb) { chunks.push(Buffer.from(chunk)); cb(); } });
+  const result = await streamAbyss({ jar: "fixture.jar", id: "episode-id", output,
+    signal: AbortSignal.timeout(3500), stallTimeoutMs: 500 });
+  assert.equal(result.completed, true);
+  assert.equal(await readFile(`${marker}.qualities`, "utf8"), "h\nh\n");
+  assert.deepEqual(Buffer.concat(chunks), Buffer.concat([
+    Buffer.alloc(2 * 1024 * 1024, 0x61), Buffer.alloc(2 * 1024 * 1024, 0x62), Buffer.from("tail"),
+  ]));
 });
 
 test("V13 V26 emitted bytes prevent quality fallback", async (t) => {

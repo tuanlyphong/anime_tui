@@ -16,9 +16,9 @@ or:
  paru -S anime_tui
 ```
 
-The package installs the `anime-tui` command and includes the Abyss downloader used for progressive playback.
-
-Required runtime dependencies are installed by the package: Node.js, fzf, mpv, Java, and Chromium.
+The package installs `anime-tui`, the bundled Abyss downloader, Node.js, fzf, mpv
+and a Java runtime. Chromium is optional for sites that need a browser to load
+episodes or resolve a stream. Poster previews use `chafa` and `curl`.
 
 ## Run
 
@@ -31,7 +31,9 @@ In the search screen:
 - Type to search.
 - Press Enter to select an anime or episode.
 - Press `Ctrl-H` to open history.
-- Press `Ctrl-E` to view completed anime.
+- Press `Ctrl-E` to view completed anime or switch between completed and history.
+- In either list, press `Alt-M` to toggle the selected series' completion status,
+  or `Ctrl-S` to return to search.
 - Press `Ctrl-J` / `Ctrl-K` to move down/up.
 - Press Escape to go back or exit.
 
@@ -58,9 +60,9 @@ to the picker focused on that next episode. Ctrl-C exits the TUI. The next strea
 is resolved only after the countdown, and the final episode returns directly to
 selection.
 
-Playback shows timestamp progress in the terminal. Resuming progressive Abyss
-playback first buffers to the saved timestamp while paused, using a temporary
-disk-backed packet cache (up to 2 GiB forward and 64 MiB backward). Preparation
+Playback shows elapsed time, duration and how much video is buffered ahead
+when available. Resuming progressive Abyss playback first buffers to the saved
+timestamp while paused, using a temporary disk-backed packet cache. Preparation
 shows the seekable buffered range; playback begins after the resume seek is
 confirmed, without requiring the whole download. Cancelling preparation preserves
 the previous resume data. If the target cannot be reached, an error is shown
@@ -69,11 +71,23 @@ instead of silently restarting at zero; download-first mode can help.
 The enhanced workflow requires **mpv JSON IPC**. A custom `PLAYER` must be an
 mpv-compatible executable supporting its IPC options and protocol; an arbitrary
 video player is not sufficient. Temporary player sockets, disk caches, and
-downloader data are cleaned up on exit (downloader failure logs are retained).
+downloader data are cleaned up on normal exit. Download failures can leave the
+working directory and log at the reported path.
 
 ## Progressive playback
 
-When an Abyss stream is selected, anime-tui starts mpv as soon as the first contiguous segments are available instead of waiting for the entire episode to download. The downloader continues in the background and is stopped automatically when playback ends.
+For Abyss streams, mpv targets five seconds of playable video before starting
+or restarting after a stall. It normally reads up to three minutes ahead, or
+farther to reach a saved position. Startup can take longer on a slow connection.
+The terminal shows `buffering` while mpv waits for more data.
+
+The downloader runs in the background. If the next playable segment is missing
+for 30 seconds, anime-tui stops that attempt and applies the retry rules below.
+Pausing playback or filling mpv's cache does not count as a download stall.
+
+The packet cache can grow throughout the episode. Allow temporary space for it
+and the downloader's segments and merged file. If `/tmp` is small, set `TMPDIR`
+to an existing, writable directory on a larger disk.
 
 To disable progressive playback and restore full-download-first behavior:
 
@@ -97,12 +111,13 @@ Configuration can be supplied through environment variables or a `.env` file bes
 | --- | --- | --- |
 | `PLAYER` | `mpv` | Player executable supporting mpv JSON IPC |
 | `PLAYER_OPTS` | `--really-quiet` | Additional player arguments |
-| `PROGRESSIVE_PLAYER_OPTS` | `--cache=yes` | Additional arguments for progressive stdin playback |
+| `PROGRESSIVE_PLAYER_OPTS` | `--cache=yes` | Extra progressive mpv options, e.g. `--cache-pause-wait=3 --cache-secs=120` |
 | `ABYSS_DL_JAR` | packaged JAR | Override the downloader path |
 | `ABYSS_QUALITY` | `h` | Abyss quality: `h`, `m`, or `l` |
 | `ABYSS_PROGRESSIVE` | `1` | Set to `0` to wait for a complete file |
-| `PLAYWRIGHT_EXECUTABLE_PATH` | system Chromium when available | Browser executable used for episode discovery |
-| `ANIME_TUI_REQUEST_TIMEOUT_MS` | `15000` | Timeout per gateway/search HTTP request and stream API request, including response-body reads |
+| `PLAYWRIGHT_EXECUTABLE_PATH` | system Chromium when available | Browser executable used for episode and stream discovery |
+| `ANIME_TUI_PROXY` | unset | Browser proxy for episode and stream discovery. Forces browser lookup; does not proxy search, gateway discovery or video downloads. |
+| `ANIME_TUI_REQUEST_TIMEOUT_MS` | `15000` | Timeout per HTTP request, including response-body reads |
 | `ANIME_TUI_SEARCH_PAGES` | `10` | Search result pages (30 titles each) fetched per query in addition to the quick suggestions |
 
 Example:
@@ -119,10 +134,13 @@ anime-tui
 git clone https://github.com/tuanlyphong/anime_tui.git
 cd anime_tui
 npm ci --omit=dev --ignore-scripts
-ABYSS_DL_JAR="$PWD/abyss-dl.jar" ./tui_anime.sh
+./tui_anime.sh
 ```
 
-You need Node.js, npm, fzf, mpv, Java 21 or a compatible Java runtime, and Chromium. Playwright uses the system Chromium executable at `/usr/bin/chromium` when present.
+You need Node.js 20.19 or newer, npm, fzf, mpv and Java 21 or newer.
+Episode and stream lookups try the site's HTTP responses first. If the site
+requires JavaScript, Playwright uses `/usr/bin/chromium` when available or its
+own installed Chromium. An explicit browser proxy skips the direct lookup.
 
 ## Data locations
 
@@ -131,6 +149,10 @@ You need Node.js, npm, fzf, mpv, Java 21 or a compatible Java runtime, and Chrom
 - Live-domain cache: `~/.cache/anime-tui/live-domain.json`
 - Watch history: `~/.local/share/anime-tui/history.json`
 - Episode resume positions and watched status: `~/.local/share/anime-tui/playback-state.json`
+
+History follows a series when the site changes domains. If `history.json`
+cannot be read or parsed, anime-tui reports the error and leaves the file
+untouched. Repair or restore it before saving more history.
 
 Search queries combine the site's quick suggestions with up to ten pages of full
 search results (30 titles per page), so broad searches are not limited to the

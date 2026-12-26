@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -48,11 +48,53 @@ test("V15 successful exit retains highest watched progress", async (t) => {
   for (const episode of ["Tập 07", "Tập 03"]) {
     const result = await run(process.execPath, [cli, "history-add", "Title", "/anime", "poster", episode], { env });
     assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stdout, "");
   }
   const history = JSON.parse(
     await readFile(path.join(home, ".local", "share", "anime-tui", "history.json"), "utf8"),
   );
   assert.equal(history[0].latestEpisode, "Tập 07");
+});
+
+test("a rotated domain keeps the highest episode and manual completion on one history row", async t => {
+  const home = await setup(t);
+  const command = (...args) => run(process.execPath, [cli, ...args], { env: { HOME: home } });
+  await command('history-add', 'Title', 'https://old.test/series/', 'poster', 'Tập 24');
+  await command('history-complete', 'https://new.test/series');
+  const replay = await command('history-add', 'Title', 'https://new.test/series', 'poster', 'Tập 03', '--print-latest');
+  assert.equal(replay.stdout, 'Tập 24\n');
+  assert.equal((await command('history')).stdout, '');
+  assert.equal((await command('history', 'completed')).stdout, 'Title [Tập 24]\thttps://new.test/series\tposter\n');
+});
+
+test("history updates keep the user's symlink, including when its target is missing", async t => {
+  const home = await setup(t);
+  const dir = path.join(home, '.local/share/anime-tui');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'history.json');
+  const target = path.join(home, 'managed.json');
+  await symlink(target, file);
+  const add = () => run(process.execPath, [cli, 'history-add', 'New', '/anime', '', 'Tập 24'], { env: { HOME: home } });
+  assert.equal((await add()).code, 1);
+  assert.equal(await readlink(file), target);
+  await writeFile(target, '[]');
+  assert.equal((await add()).code, 0);
+  assert.equal(await readlink(file), target);
+  assert.equal(JSON.parse(await readFile(target, 'utf8'))[0].latestEpisode, 'Tập 24');
+});
+
+test("a broken history file is reported and never overwritten by history-add", async t => {
+  const home = await setup(t);
+  const dir = path.join(home, '.local/share/anime-tui');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'history.json');
+  for (const broken of ['[{', '{}', '[{"title":null}]']) {
+    await writeFile(file, broken);
+    const result = await run(process.execPath, [cli, 'history-add', 'New', '/anime', 'poster', 'Tập 24'], { env: { HOME: home } });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /history\.json/);
+    assert.equal(await readFile(file, 'utf8'), broken);
+  }
 });
 
 test("V16 failed player does not record history", async (t) => {
@@ -213,4 +255,23 @@ cat >/dev/null
 
   assert.equal(result.code, 0, result.stderr);
   assert.equal(await readFile(resultFile, "utf8"), "sequenced\n");
+});
+
+test("Ctrl-E toggles back from completed to history", async t => {
+  const home = await setup(t);
+  const result = await run("bash", ["-c", `
+    source ${JSON.stringify(tui)}
+    _check_deps() { :; }
+    _pick_anime() {
+      echo "$1" >&2
+      if [[ "$1" == search || "$1" == completed && ! -f "$HOME/toggled" ]]; then
+        if [[ "$1" == completed ]]; then touch "$HOME/toggled"; fi
+        printf '\\nctrl-e\\n'
+      else
+        return 130
+      fi
+    }
+    run_tui
+  `], { env: { HOME: home, ANIME_TUI_TESTING: "1", ANIME_TUI_ENV_FILE: "/dev/null" } });
+  assert.equal(result.stderr, "search\ncompleted\nhistory\n");
 });

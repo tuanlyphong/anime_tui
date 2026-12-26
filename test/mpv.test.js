@@ -132,6 +132,14 @@ test('missing socket connection is bounded', async t => {
   assert.ok(Date.now() - started < 1000);
 });
 
+test('cancelling a player before it creates the socket stops connection retries', async t => {
+  const { socketPath } = await fixture(t, () => {}, false);
+  const controller = new AbortController();
+  const pending = connectMpv(socketPath, { timeoutMs: 500, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
+
 test('invalid JSON disconnects and rejects pending commands', async t => {
   const { socketPath } = await fixture(t, socket => requests(socket, () => socket.write('not json\n')));
   const client = await connectMpv(socketPath);

@@ -13,9 +13,11 @@
   "author": "",
   "license": "ISC",
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "dependencies": {
-    "cheerio": "^1.2.0",
-    "node-html-parser": "^8.0.3",
+    "node-html-parser": "^9.0.23",
     "playwright": "^1.61.0"
   }
 }

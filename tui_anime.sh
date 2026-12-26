@@ -6,10 +6,15 @@ ENV_FILE="${ANIME_TUI_ENV_FILE:-${SCRIPT_DIR}/.env}"
 
 FZF_PREVIEW='
 img=$(printf "%s" {} | cut -f3)
-[ -n "$img" ] || exit 0
-file="$POSTER_CACHE/$(basename "$img")"
-[ -f "$file" ] || curl -Ls "$img" -o "$file" 2>/dev/null
+case "$img" in http://*|https://*) ;; *) exit 0 ;; esac
+file="$POSTER_CACHE/$(basename -- "$img")"
 if command -v chafa >/dev/null; then
+  if [ ! -s "$file" ]; then
+    tmp=$(mktemp "$POSTER_CACHE/.poster.XXXXXXXX") || exit 1
+    trap "rm -f -- \"\$tmp\"" EXIT
+    curl -q -gfsL --proto =http,https --max-time 10 --max-filesize 10485760 -o "$tmp" -- "$img" &&
+      mv -T -- "$tmp" "$file" || exit 1
+  fi
   chafa --format symbols \
     --size="${FZF_PREVIEW_COLUMNS}x${FZF_PREVIEW_LINES}" "$file"
 else
@@ -19,17 +24,11 @@ fi
 
 # ── config (override via env) ─────────────────────────────────────────────────
 POSTER_CACHE="${HOME}/.cache/anime_tui/posters"
-STATE_DIR="${HOME}/.cache/anime_tui"
-MODE_FILE="${STATE_DIR}/source"
-
-mkdir -p "$STATE_DIR"
-echo search >"$MODE_FILE"
 ANIME_CLI="${ANIME_CLI:-node ${SCRIPT_DIR}/anime.js}"
 PLAYER="${PLAYER:-mpv}" # executable supporting mpv JSON IPC
 declare -p PLAYER_OPTS >/dev/null 2>&1 || PLAYER_OPTS='--really-quiet'
 declare -p PROGRESSIVE_PLAYER_OPTS >/dev/null 2>&1 || PROGRESSIVE_PLAYER_OPTS='--cache=yes'
-# Set ABYSS_DL_JAR=/path/to/abyss-dl.jar to download before playing
-ABYSS_DL_JAR="${ABYSS_DL_JAR:-}"
+ABYSS_DL_JAR="${ABYSS_DL_JAR-$SCRIPT_DIR/abyss-dl.jar}"
 ABYSS_QUALITY="${ABYSS_QUALITY:-h}"
 ABYSS_PROGRESSIVE="${ABYSS_PROGRESSIVE:-1}"
 
@@ -72,6 +71,7 @@ _restore_terminal() {
 
 _playback_pid=''
 _playback_output=''
+_stream_errors=''
 _shutdown() {
   local signal="$1" code="$2" attempt
   trap '' INT TERM HUP
@@ -89,6 +89,7 @@ _shutdown() {
     _playback_pid=''
   fi
   [ -z "$_playback_output" ] || rm -f "$_playback_output"
+  [ -z "$_stream_errors" ] || rm -f "$_stream_errors"
   exit "$code"
 }
 trap '_restore_terminal' EXIT
@@ -96,10 +97,11 @@ trap '_shutdown INT 130' INT
 trap '_shutdown TERM 143' TERM
 trap '_shutdown HUP 129' HUP
 
-# A distro Node build can be unusable (for example when it is linked against a
-# missing OpenSSL soname). Fall back to a working per-user installation.
+# Fall back when the first Node on PATH is broken or too old for the HTML parser.
 _select_node() {
-  node -e 0 >/dev/null 2>&1 && return 0
+  local check='const [major, minor] = process.versions.node.split(".").map(Number);
+    if (major < 20 || (major === 20 && minor < 19)) process.exit(1)'
+  node -e "$check" >/dev/null 2>&1 && return 0
 
   local candidates=() dir
   [ -n "${NVM_BIN:-}" ] && candidates+=("$NVM_BIN")
@@ -115,7 +117,7 @@ _select_node() {
   ((${#candidates[@]})) || return 1
 
   while IFS= read -r dir; do
-    if [ -n "$dir" ] && "$dir/node" -e 0 >/dev/null 2>&1; then
+    if [ -n "$dir" ] && "$dir/node" -e "$check" >/dev/null 2>&1; then
       PATH="$dir:$PATH"
       export PATH
       _warn "Using Node from $dir"
@@ -126,12 +128,9 @@ _select_node() {
 }
 
 _check_deps() {
-  _select_node
-  command -v node >/dev/null && ! node -e 0 >/dev/null 2>&1 &&
-    _die "Node.js cannot run (check its shared libraries) and no working alternative was found."
+  _select_node || _die "A working Node.js 20.19 or newer is required."
   local missing=()
   command -v fzf >/dev/null || missing+=(fzf)
-  command -v node >/dev/null || missing+=(node)
   command -v "$PLAYER" >/dev/null || missing+=("$PLAYER")
   ((${#missing[@]} == 0)) || _die "Missing: ${missing[*]}"
 }
@@ -370,23 +369,6 @@ _canonical_title() {
   printf '%s' "$title"
 }
 
-_latest_history_episode() {
-  local anime_url="$1"
-  local fallback="$2"
-  local label candidate _ latest=""
-  local suffix_re='\[((Tập|Episode|Ep)[^]]*)\][[:space:]]*$'
-
-  while IFS=$'\t' read -r label candidate _; do
-    if [ "$candidate" = "$anime_url" ] && [[ "$label" =~ $suffix_re ]]; then
-      latest="${BASH_REMATCH[1]}"
-    fi
-  done < <(
-    $ANIME_CLI history 2>/dev/null
-    $ANIME_CLI history completed 2>/dev/null
-  )
-  printf '%s' "${latest:-$fallback}"
-}
-
 _episode_header_title() {
   local title latest
   title=$(_canonical_title "$1")
@@ -420,14 +402,8 @@ _play_and_record() {
     [ "$rc" -eq 0 ] || return "$rc"
   fi
 
-  $ANIME_CLI history-add \
-    "$anime_title" \
-    "$anime_url" \
-    "$poster" \
-    "$ep_label" >/dev/null 2>&1 || return 1
-
-  latest=$(_latest_history_episode "$anime_url" "$ep_label")
-  PLAYBACK_RESULT=$(_episode_header_title "$anime_title" "$latest")
+  latest=$($ANIME_CLI history-add "$anime_title" "$anime_url" "$poster" "$ep_label" --print-latest) || return 1
+  PLAYBACK_RESULT=$(_episode_header_title "$anime_title" "${latest:-$ep_label}")
   [ -z "$ep_url" ] || PLAYBACK_RESULT+=$'\t'"$outcome"
   [ "${7:-}" = quiet ] || printf '%s' "$PLAYBACK_RESULT"
   return 0
@@ -470,7 +446,7 @@ _next_countdown() {
 _watch_anime() {
   local anime_title="$1" anime_url="$2" poster="$3" episode_title="$1"
   local rows ep_line='' focus='' ep_url ep_label display preferred
-  local tmpfile rc stream stream_error pid result outcome next_line next_url next_label row found
+  local rc stream stream_error result outcome next_line next_url next_label row found
   while true; do
     if [ -z "$ep_line" ]; then
       _warn "Loading episodes for: $episode_title"
@@ -484,15 +460,18 @@ _watch_anime() {
     ep_line=''
     _terminal tput smcup
     _terminal clear
-    tmpfile=$(mktemp) || return 1
-    $ANIME_CLI streams "$ep_url" >"$tmpfile" 2>"$tmpfile.err" &
-    pid=$!
-    _spinner "$pid" 'Fetching stream…'
-    wait "$pid"
+    _playback_output=$(mktemp) || return 1
+    _stream_errors=$(mktemp) || { rm -f "$_playback_output"; return 1; }
+    $ANIME_CLI streams "$ep_url" >"$_playback_output" 2>"$_stream_errors" &
+    _playback_pid=$!
+    _spinner "$_playback_pid" 'Fetching stream…'
+    wait "$_playback_pid"
     rc=$?
-    stream=$(<"$tmpfile")
-    stream_error=$(<"$tmpfile.err")
-    rm -f "$tmpfile" "$tmpfile.err"
+    _playback_pid=''
+    stream=$(<"$_playback_output")
+    stream_error=$(<"$_stream_errors")
+    rm -f "$_playback_output" "$_stream_errors"
+    _playback_output='' _stream_errors=''
     if [ "$rc" -ne 0 ] || [ -z "$stream" ]; then
       [ -z "$stream_error" ] || _warn "$stream_error"
       _warn "Stream fetch failed for: $ep_url"
@@ -561,7 +540,7 @@ run_tui() {
         continue
         ;;
       ctrl-e)
-        mode="completed"
+        if [[ "$mode" == completed ]]; then mode=history; else mode=completed; fi
         continue
         ;;
       esac
@@ -582,5 +561,3 @@ run_tui() {
 if [ "${ANIME_TUI_TESTING:-0}" != "1" ]; then
   run_tui
 fi
-#TODO: optimize speed
-#TODO: refractor project

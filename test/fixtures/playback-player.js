@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
+if (process.env.FAKE_PLAYER_ARGS) writeFileSync(process.env.FAKE_PLAYER_ARGS, JSON.stringify(args));
 const mode = args.find(a => a.startsWith('--fixture='))?.split('=')[1] || 'eof';
 if (mode === 'stubborn') {
  process.on('SIGTERM',()=>{});

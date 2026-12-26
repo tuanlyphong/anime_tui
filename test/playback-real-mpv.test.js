@@ -7,6 +7,18 @@ import path from 'node:path';
 
 const hasMpv = spawnSync('mpv', ['--version']).status === 0;
 
+test('real mpv reports a missing file as a failure during preparation', { skip: !hasMpv }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'anime-real-error-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, ['anime.js', 'play-episode', path.join(home, 'missing.mp4'),
+    '/anime', '/episode', 'Test', '--player-arg', '--no-config'], {
+    encoding: 'utf8', env: { ...process.env, HOME: home }, timeout: 8000,
+  });
+  assert.equal(result.stdout.trim(), 'failed');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /mpv.*(failed|error)/i);
+});
+
 test('real mpv finishes tracked playback despite user keep-open configuration', { skip: !hasMpv }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'anime-real-eof-'));
   t.after(() => rm(home, { recursive: true, force: true }));

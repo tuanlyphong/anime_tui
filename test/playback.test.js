@@ -88,6 +88,22 @@ test('progressive resume accepts actual target-containing range below requested 
  await saveProgress(animeUrl,episodeUrl,{positionSeconds:900,durationSeconds:1000});
  assert.equal((await playEpisode({...options,playerArgs:['--fixture=drain-eof']})).outcome,'finished');
 });
+test('progressive playback buffers on startup and seek, honors overrides and reads past long resume points', async t => {
+  await setup(t);
+  const options = await abyss(t);
+  const log = path.join(process.env.HOME, 'mpv-args');
+  process.env.FAKE_PLAYER_ARGS = log;
+  t.after(() => { delete process.env.FAKE_PLAYER_ARGS; });
+  await saveProgress(animeUrl, episodeUrl, { positionSeconds: 900, durationSeconds: 1000 });
+  const result = await playEpisode({ ...options, playerArgs: ['--fixture=drain-eof'],
+    progressivePlayerArgs: ['--cache-pause-wait=3'] });
+  assert.equal(result.outcome, 'finished');
+  const args = JSON.parse(await readFile(log, 'utf8'));
+  assert.ok(args.includes('--cache-pause-initial=yes'));
+  assert.ok(args.includes('--cache-secs=180'));
+  assert.ok(args.includes('--demuxer-readahead-secs=905'));
+  assert.deepEqual(args.filter(arg => arg.startsWith('--cache-pause-wait=')), ['--cache-pause-wait=5', '--cache-pause-wait=3']);
+});
 test('resume position slightly past duration seeks inside media and finishes naturally',async t=>{
   await setup(t); const options=await abyss(t);
   await saveProgress(animeUrl,episodeUrl,{positionSeconds:1000.023,durationSeconds:1000});

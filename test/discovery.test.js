@@ -130,6 +130,53 @@ test("search stops at the configured result page limit", async (t) => {
   `, { ANIME_TUI_SEARCH_PAGES: "2" });
 });
 
+test("search decodes titles and keeps page order when page three arrives first", async t => {
+  await isolated(t, `
+    import { client } from "./lib/http.js";
+    import { search } from "./lib/search.js";
+    client.post = async () => ({data: '<li><a class="ss-title" href="/a">A &amp; B</a></li>'});
+    client.get = async path => {
+      const page = Number(path.match(/trang-(\\d+)/)?.[1] || 1);
+      if (page === 2) await new Promise(resolve => setTimeout(resolve, 30));
+      return {data: '<li class="TPostMv"><article><a href="/p' + page +
+        '"><h2 class="Title">Page ' + page + '</h2></a></article></li>' +
+        '<div class="wp-pagenavi"><span class="pages">Trang 1 của 3</span></div>'};
+    };
+    assert.deepEqual((await search('pages')).map(row => row.title), ['A & B', 'Page 1', 'Page 2', 'Page 3']);
+  `);
+});
+
+test("ordinary episode and HDX responses need no browser, including an episode URL with a query", async t => {
+  await isolated(t, `
+    import { chromium } from "playwright";
+    import { client } from "./lib/http.js";
+    import { episodes } from "./lib/episodes.js";
+    import { streams } from "./lib/streams.js";
+    import fs from "node:fs/promises";
+    await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
+    await fs.writeFile(process.env.HOME + "/.cache/anime-tui/live-domain.json",
+      JSON.stringify({origin:"https://live.example",updated:Date.now()}));
+    chromium.launch = async () => { throw new Error("unnecessary browser launch"); };
+    client.get = async path => {
+      assert.equal(path, "/phim/a/xem-phim.html");
+      return { url:"https://live.example" + path, data:
+        '<li class="episode"><a title="Tập 24" href="tap-24-112459.html" data-id="112459" data-hash="x" data-source="1">24</a></li>' };
+    };
+    const rows = await episodes("https://old.example/phim/a/");
+    assert.deepEqual(rows, [{title:"24", name:"Tập 24", url:"https://live.example/phim/a/tap-24-112459.html", id:"112459", hash:"x", source:"1"}]);
+    client.post = async (path, body) => {
+      assert.equal(path, "/ajax/player");
+      if (body.get("backup")) {
+        assert.equal(body.get("episodeId"), "112459");
+        return {data:JSON.stringify({success:1,html:'<button class="btn3dsv" data-href="a&amp;b" data-play="p" data-id="i">HDX(ADS)</button>'})};
+      }
+      assert.deepEqual(Object.fromEntries(body), {link:"a&b",play:"p",id:"i",backuplinks:"1"});
+      return {data:JSON.stringify({link:"https://abyssplayer.com/video"})};
+    };
+    assert.equal(await streams(rows[0].url + "?t=1"), "https://abyssplayer.com/video");
+  `, { ANIME_TUI_PROXY: "", PLAYWRIGHT_PROXY_SERVER: "" });
+});
+
 test("HTTP cookie challenge is retried with the session cookie", async (t) => {
   await isolated(t, `
     import { createServer } from "node:http";
@@ -212,7 +259,7 @@ test("live domain cache expires in memory and re-resolves", async (t) => {
       return response;
     };
     const { getLiveDomain } = await import("./lib/http.js");
-    assert.equal(await getLiveDomain(), "https://live1.example");
+    assert.deepEqual(await Promise.all([getLiveDomain(), getLiveDomain()]), ["https://live1.example", "https://live1.example"]);
     assert.equal(await getLiveDomain(), "https://live1.example");
     assert.equal(calls, 1);
     now += 61 * 60 * 1000;
@@ -256,8 +303,18 @@ test("HTTP client re-resolves the live domain when a request fails", async (t) =
   `);
 });
 
+// A configured browser proxy must never be bypassed by direct discovery.
+function inBrowser(t, code, env) {
+  return isolated(t, `
+    const playerResponse = ({body}, link) => body.backup
+      ? {success:1, html:'<button class="btn3dsv" data-href="a" data-play="b" data-id="c">HDX</button>'}
+      : {link};
+    ${code}
+  `, { ANIME_TUI_PROXY: "http://proxy.invalid", ...env });
+}
+
 test("episode discovery refreshes a rotated domain after navigation fails", async (t) => {
-  await isolated(t, `
+  await inBrowser(t, `
     import fs from "node:fs/promises";
     import { chromium } from "playwright";
     await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
@@ -297,7 +354,7 @@ test("episode discovery refreshes a rotated domain after navigation fails", asyn
 });
 
 test("episode discovery uses the resolved live domain", async (t) => {
-  await isolated(t, `
+  await inBrowser(t, `
     import fs from "node:fs/promises";
     import { chromium } from "playwright";
     await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
@@ -316,7 +373,7 @@ test("episode discovery uses the resolved live domain", async (t) => {
 });
 
 test("stream discovery refreshes a rotated domain after navigation fails", async (t) => {
-  await isolated(t, `
+  await inBrowser(t, `
     import fs from "node:fs/promises";
     import { chromium } from "playwright";
     await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
@@ -342,7 +399,7 @@ test("stream discovery refreshes a rotated domain after navigation fails", async
           if (!resolved) throw new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at " + url);
         },
         waitForFunction:async()=>{},
-        evaluate:async(fn,arg)=>arg ? "https://abyssplayer.com/resolved" : false,
+        evaluate:async(fn,arg)=>arg ? playerResponse(arg, "https://abyssplayer.com/resolved") : false,
       }),
       close:async()=>{closed = true;},
     });
@@ -357,7 +414,7 @@ test("stream discovery refreshes a rotated domain after navigation fails", async
 });
 
 test("episode cache survives module reloads, ignores old domains, and expires", async (t) => {
-  await isolated(t, `
+  await inBrowser(t, `
     import fs from "node:fs/promises";
     import { chromium } from "playwright";
     await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
@@ -382,7 +439,7 @@ test("episode cache survives module reloads, ignores old domains, and expires", 
 });
 
 test("failed episode navigation reports HTTP status and closes the browser", async (t) => {
-  await isolated(t, `
+  await inBrowser(t, `
     import fs from "node:fs/promises";
     import { chromium } from "playwright";
     await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
@@ -402,7 +459,7 @@ test("failed episode navigation reports HTTP status and closes the browser", asy
 });
 
 test("episode discovery lets a browser challenge finish after an initial 403", async (t) => {
-  await isolated(t, `
+  await inBrowser(t, `
     import fs from "node:fs/promises";
     import { chromium } from "playwright";
     await fs.mkdir(process.env.HOME + "/.cache/anime-tui", {recursive:true});
@@ -438,7 +495,7 @@ const streamBrowser = `
 
 for (const stage of ['challenge', 'stream']) {
   test(`stream resolution recovers from navigation during ${stage} evaluation`, async t => {
-    await isolated(t, `${streamBrowser}
+    await inBrowser(t, `${streamBrowser}
       let interrupted = false, waits = 0;
       chromium.launch = async () => ({
         newPage: async () => ({route:async()=>{}, goto:async()=>{},
@@ -448,7 +505,7 @@ for (const stage of ['challenge', 'stream']) {
               interrupted=true;
               throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation');
             }
-            return arg ? 'https://abyssplayer.com/resolved' : false;
+            return arg ? playerResponse(arg,'https://abyssplayer.com/resolved') : false;
           }}), close:async()=>{closed=true;}
       });
       assert.equal(await streams('/phim/kimi/tap-06-124.html'),'https://abyssplayer.com/resolved');
@@ -459,7 +516,7 @@ for (const stage of ['challenge', 'stream']) {
 }
 
 test('persistent stream navigation fails after bounded attempts and closes browser', async t => {
-  await isolated(t, `${streamBrowser}
+  await inBrowser(t, `${streamBrowser}
     let calls=0;
     chromium.launch=async()=>({newPage:async()=>({route:async()=>{},goto:async()=>{},
       waitForFunction:async()=>{}, waitForLoadState:async()=>{}, evaluate:async()=>{calls++;throw new Error('Execution context was destroyed');}}),
@@ -470,7 +527,7 @@ test('persistent stream navigation fails after bounded attempts and closes brows
 });
 
 test("stream API rejects HTTP errors with actionable status", async (t) => {
-  await isolated(t, `${streamBrowser}
+  await inBrowser(t, `${streamBrowser}
     globalThis.fetch = async () => new Response("blocked", {status:403});
     await assert.rejects(streams("/phim/kimi/tap-05-123.html"), /HTTP 403/);
     assert.equal(closed, true);
@@ -478,11 +535,11 @@ test("stream API rejects HTTP errors with actionable status", async (t) => {
 });
 
 test('stream resolution waits for a document body before evaluating the challenge', async t => {
-  await isolated(t, `${streamBrowser}
+  await inBrowser(t, `${streamBrowser}
     document.body=null;
     chromium.launch=async()=>({newPage:async()=>({route:async()=>{},goto:async()=>{},
       waitForFunction:async()=>{document.body={innerText:'Episode'};},
-      evaluate:async(fn,arg)=>arg?'https://abyssplayer.com/ready':fn(arg)}),
+      evaluate:async(fn,arg)=>arg?playerResponse(arg,'https://abyssplayer.com/ready'):fn(arg)}),
       close:async()=>{closed=true;}});
     assert.equal(await streams('/phim/kimi/tap-06-124.html'),'https://abyssplayer.com/ready');
     assert.equal(closed,true);
@@ -490,7 +547,7 @@ test('stream resolution waits for a document body before evaluating the challeng
 });
 
 test("stream API timeout cancels a stalled request and closes the browser", async (t) => {
-  await isolated(t, `${streamBrowser}
+  await inBrowser(t, `${streamBrowser}
     globalThis.fetch = async (url,options) => new Promise((resolve,reject) => {
       const timer = setTimeout(() => resolve(new Response('{}')), 300);
       options.signal?.addEventListener("abort", () => {clearTimeout(timer); reject(options.signal.reason);});

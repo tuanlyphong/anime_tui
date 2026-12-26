@@ -35,6 +35,58 @@ async function run(home, body, { terminal = false, marker, key = '' } = {}) {
 
 const rows = 'Tập 05 · Watched\thttps://new.test/ep-five\tTập 05\t0\nTập 09 · Resume 12:34\thttps://new.test/special-nine\tTập 09\t1\nOVA_READY\thttps://new.test/ova\tOVA\t0';
 
+test('poster preview skips local URLs and discards partial downloads', async t => {
+  const home = await fixture(t);
+  const result = await run(home, `
+    chafa() { echo displayed; }
+    curl() {
+      echo attempted
+      while [[ $# -gt 1 && "$1" != -o ]]; do shift; done
+      printf partial > "$2"
+      return 1
+    }
+    export -f curl chafa
+    preview=$(printf '%s' "$FZF_PREVIEW" | sed 's/{}/"$1"/')
+    bash -c "$preview" _ $'Title\\t/series\\tfile:///tmp/local.jpg'
+    bash -c "$preview" _ $'Title\\t/series\\thttps://poster.test/image.jpg'
+  `);
+  assert.equal(result.code, 1);
+  assert.equal(result.output, 'attempted\n');
+  assert.deepEqual(await readdir(path.join(home, '.cache/anime_tui/posters')), []);
+});
+
+test('quitting while fetching a stream stops the lookup and removes both output files', async t => {
+  const home = await fixture(t);
+  const tmp = path.join(home, 'tmp');
+  await mkdir(tmp);
+  const cli = path.join(home, 'cli');
+  await writeFile(cli, `#!/bin/bash
+if [[ $1 == episodes-progress ]]; then printf 'Episode\\t/ep\\tEpisode\\t1\\n'; exit; fi
+echo $$ > "$HOME/lookup"
+exec sleep 20
+`, { mode: 0o755 });
+  const child = spawn('bash', ['-c', `
+    source ${quote(tui)}
+    _pick_episode() { printf '%s\\n' "$3"; }
+    _watch_anime Title /series poster
+  `], { env: { ...process.env, ANIME_TUI_TESTING: '1', ANIME_TUI_ENV_FILE: '/dev/null', ANIME_CLI: cli, HOME: home, TMPDIR: tmp } });
+  const exit = new Promise(resolve => child.once('exit', resolve));
+  let pid;
+  t.after(() => {
+    child.kill('SIGKILL');
+    if (pid) try { process.kill(pid, 'SIGKILL'); } catch {}
+  });
+  for (let i = 0; !pid && i < 100; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    pid = Number(await readFile(path.join(home, 'lookup'), 'utf8').catch(() => ''));
+  }
+  assert.ok(pid);
+  child.kill('SIGTERM');
+  assert.equal(await exit, 143);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.deepEqual(await readdir(tmp), []);
+});
+
 // Signal only the TUI PID: a terminal's process-group signal can hide orphaning.
 for (const phase of ['playing', 'preparing', 'download-first']) {
   for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129], ['SIGINT', 130]]) {

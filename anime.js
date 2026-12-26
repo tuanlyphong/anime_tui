@@ -15,12 +15,16 @@ async function main() {
     case "history-add":
       {
         const { addHistory } = await import("./lib/history.js");
-        addHistory({
+        const latest = addHistory({
           title: args[0],
           url: args[1],
           poster: args[2],
           latestEpisode: args[3],
         });
+        if (args[4] === "--print-latest") {
+          const { field } = await import("./lib/output.js");
+          console.log(field(latest));
+        }
       }
       break;
 
@@ -68,17 +72,13 @@ async function main() {
 
     case "episodes-progress":
       {
-        const [{ episodes }, { decorateEpisodes }] = await Promise.all([
-          import("./lib/episodes.js"), import("./lib/progress.js"),
+        const [{ episodes }, { decorateEpisodes, pathname }, { field }] = await Promise.all([
+          import("./lib/episodes.js"), import("./lib/progress.js"), import("./lib/output.js"),
         ]);
         const rows = await decorateEpisodes(args[0], await episodes(args[0]));
-        const pathname = value => new URL(value, "https://anime.invalid").pathname.replace(/\/{2,}/g, "/").replace(/\/$/, "") || "/";
         const override = args[1] && rows.find(row => pathname(row.url) === pathname(args[1]));
-        const field = value => String(value ?? "").replace(/[\t\r\n]/g, " ");
         for (const row of rows) {
-          const original = row.name || row.title;
-          const display = original + row.display.slice(String(row.title ?? row.name ?? "").length);
-          console.log([display, row.url, original, (override ? row === override : row.preferred) ? 1 : 0].map(field).join("\t"));
+          console.log([row.display, row.url, row.name || row.title, (override ? row === override : row.preferred) ? 1 : 0].map(field).join("\t"));
         }
       }
       break;

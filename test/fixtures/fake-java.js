@@ -71,7 +71,11 @@ try {
   await fs.writeFile(firstSegment, segment);
 }
 
-if (mode === "resume" && attempt > 1) {
+if (mode === "stall" && attempt === 1) {
+  // The output can be nonempty even though the merge never finished.
+  await fs.writeFile(output, segment);
+  setInterval(() => {}, 1000);
+} else if ((mode === "resume" || mode === "stall") && attempt > 1) {
   const secondSegment = Buffer.alloc(segmentSize, 0x62);
   await fs.writeFile(path.join(segmentDir, "segment_1"), secondSegment);
   await new Promise((resolve) => setTimeout(resolve, 100));

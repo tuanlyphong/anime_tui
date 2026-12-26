@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const tui = path.join(root, 'tui_anime.sh');
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 
-test('unusable default node falls back to a working per-user node', async t => {
+for (const reason of ['broken', 'too old']) test(`${reason} default node falls back to a working per-user node`, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'anime-node-'));
   t.after(() => rm(home, { recursive: true, force: true }));
 
@@ -18,7 +18,9 @@ test('unusable default node falls back to a working per-user node', async t => {
   const fallback = path.join(home, '.local', 'bin');
   await mkdir(broken, { recursive: true });
   await mkdir(fallback, { recursive: true });
-  await writeFile(path.join(broken, 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const fail = reason === 'broken' ? 'exit 1' :
+    `exec ${quote(process.execPath)} -e "Object.defineProperty(process.versions, 'node', {value:'20.18.0'}); $2"`;
+  await writeFile(path.join(broken, 'node'), `#!/bin/sh\n${fail}\n`, { mode: 0o755 });
   await writeFile(path.join(fallback, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
   const script = [
@@ -32,7 +34,7 @@ test('unusable default node falls back to a working per-user node', async t => {
   const result = spawnSync('bash', ['-c', script], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, TERM: 'xterm-256color' },
+    env: { ...process.env, NVM_BIN: '', TERM: 'xterm-256color' },
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), path.join(fallback, 'node'));

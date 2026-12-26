@@ -25,6 +25,14 @@ test('playing status uses known duration and clamps progress', () => {
   assert.doesNotMatch(finished, /200%/);
 });
 
+test('fresh startup and rebuffering show the actual buffer without inventing a resume point', () => {
+  const initial = formatStatus({ label: 'Tập 24', phase: 'preparing', target: 0 }, 80);
+  assert.doesNotMatch(initial, /Resume/);
+  const stalled = formatStatus({ label: 'Tập 24', phase: 'buffering', position: 43, duration: 1430, ahead: 3 }, 80);
+  assert.match(stalled, /buffering.*00:43.*00:03 ahead/);
+  assert.doesNotMatch(formatStatus({ phase: 'playing', position: 1 }, 80), /ahead/);
+});
+
 test('preparing status derives percentage from verified buffered timestamp and target', () => {
   const line = formatStatus({ label: 'Episode 05', phase: 'preparing', target: 754, buffered: 452 }, 120);
   assert.match(line, /Resume at 12:34/);
