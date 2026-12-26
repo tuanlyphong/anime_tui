@@ -158,34 +158,6 @@ for (const [key, expected] of [['\r', 'special-nine'], ['\x1b[A\r', 'ep-five']])
   });
 }
 
-test('Ctrl-O opens the selected episode in the browser without running HDX or changing history', { skip: !pty }, async t => {
-  const home = await fixture(t);
-  const result = await run(home, `
-    stty rows 30 cols 120
-    ANIME_CLI=cli
-    cli() {
-      if [[ $1 == episodes-progress && -z $3 ]]; then printf '%s\\n' ${quote(rows)}
-      else printf '%s\\n' "$@" >> "$HOME/after"; return 1; fi
-    }
-    sleep() { :; }
-    xdg-open() { printf '%s\\n' "$@" > "$HOME/browser"; }
-    _watch_anime Title /series poster
-  `, { terminal: true, marker: 'OVA_READY', key: '\x0f' });
-  assert.equal(result.code, 0, result.output);
-  assert.equal(await readFile(path.join(home, 'browser'), 'utf8'), 'https://new.test/special-nine\n');
-  assert.equal(await readFile(path.join(home, 'after'), 'utf8'), 'episodes-progress\n/series\nhttps://new.test/special-nine\n');
-});
-
-test('browser playback refuses a local file supplied as an episode URL', async t => {
-  const home = await fixture(t);
-  const result = await run(home, `
-    xdg-open() { echo OPENED; }
-    _open_episode 'file:///tmp/unsafe.desktop'
-  `);
-  assert.equal(result.code, 1);
-  assert.doesNotMatch(result.output, /OPENED/);
-});
-
 for (const [name, key, expected] of [['Enter', '\r', 0], ['Escape', '\x1b', 1], ['expiry', '', 0], ['unrelated keys', 'xxxxx', 0], ['Ctrl-C', '\x03', 130]]) {
   test(`direct tty countdown ${name}`, { skip: !pty }, async t => {
     const home = await fixture(t);
@@ -262,7 +234,6 @@ esac
     if (scenario === 'cancel') assert.match(calls, /episodes-progress\t\/series\thttps:\/\/new.test\/special-nine/);
     if (scenario === 'stream-error') assert.match(result.output, /NEXT_SOURCE_ERROR/);
     if (scenario === 'stream-error' || scenario === 'failed') {
-      assert.match(result.output, /Ctrl-O/);
       assert.ok(calls.includes('episodes-progress\t/series\t' + (advances ? 'https://new.test/special-nine' : initial)));
     }
     assert.doesNotMatch(calls, /history-complete/);

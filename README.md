@@ -37,11 +37,7 @@ In the search screen:
 - Press `Ctrl-J` / `Ctrl-K` to move down/up.
 - Press Escape to go back or exit.
 
-In the episode list, **Enter** plays the HDX stream in mpv and tracks progress.
-**Ctrl-O** opens the selected episode on the original site in your default
-browser via `xdg-open` (Arch: `xdg-utils`). Choose **DU** there if HDX is down.
-The site remembers its own server selection. Browser playback leaves TUI
-history and resume positions unchanged.
+The selected episode is played with mpv. History is updated automatically.
 
 ## Resume and auto-next
 
@@ -90,7 +86,7 @@ for 30 seconds, anime-tui stops that attempt and applies the retry rules below.
 Pausing playback or filling mpv's cache does not count as a download stall.
 Before playback starts, four consecutive HTTP 5xx failures on distinct segments
 including the first one trigger an early switch to the next quality. If the last
-quality fails the same way, the episode stays selected so you can press Ctrl-O.
+quality fails the same way, the episode stays selected for a retry.
 
 The packet cache can grow throughout the episode. Allow temporary space for it
 and the downloader's segments and merged file. If `/tmp` is small, set `TMPDIR`
