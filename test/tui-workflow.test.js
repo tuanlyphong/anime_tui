@@ -147,12 +147,13 @@ _watch_anime Title /series poster`;
     });
   }
 }
-for (const [key, expected] of [['\r', 'special-nine'], ['\x1b[A\r', 'ep-five']]) {
-  test(`real fzf preferred focus remains navigable (${expected})`, { skip: !pty }, async t => {
+for (const [key, expected] of [['\r', 'special-nine'], ['\x1b[A\r', 'ep-five'], ['\x04', 'special-nine']]) {
+  test(`real fzf preferred focus remains navigable (${expected}, ${key === '\x04' ? 'DU' : 'Enter'})`, { skip: !pty }, async t => {
     const home = await fixture(t);
     const result = await run(home, `stty rows 30 cols 120; _pick_episode /series Title ${quote(rows)} >${quote(path.join(home, 'selection'))}`, { terminal: true, marker: 'OVA_READY', key });
     assert.equal(result.code, 0, result.output);
     const selection = await readFile(path.join(home, 'selection'), 'utf8');
+    if (key === '\x04') assert.ok(selection.startsWith('ctrl-d\n'));
     assert.match(selection, new RegExp(`https://new.test/${expected}\\tTập (05|09)\\t[01]\\n$`));
     assert.match(result.output, /Resume 12:34/);
   });
@@ -196,7 +197,7 @@ test('enhanced helper retains original metadata and passes argument arrays liter
   assert.equal(history[0].completed, false);
 });
 
-for (const scenario of ['finished', 'stopped', 'failed', 'unknown', 'cancel', 'stream-error', 'final']) {
+for (const scenario of ['finished', 'stopped', 'failed', 'unknown', 'cancel', 'stream-error', 'final', 'du']) {
   test(`episode session ${scenario} uses only finished, list order, and fresh stream resolution`, async t => {
     const home = await fixture(t);
     const log = path.join(home, 'calls');
@@ -210,15 +211,17 @@ case "$1" in
    if [ "$2" = https://new.test/special-nine ] && [ ${quote(scenario)} = stream-error ]; then echo NEXT_SOURCE_ERROR >&2; exit 1; fi
    printf 'fresh:%s\\n' "$2" ;;
  play-episode)
-   if [ "$4" = ${quote(initial)} ]; then printf '%s\\n' ${quote(['stopped', 'failed', 'unknown'].includes(scenario) ? scenario : 'finished')}; else printf 'stopped\\n'; fi ;;
+   if [[ ${quote(scenario)} == failed ]]; then echo 'DU: HTTP 403' >&2; echo failed; exit 1; fi
+   if [ "$4" = ${quote(initial)} ]; then printf '%s\\n' ${quote(['stopped', 'unknown'].includes(scenario) ? scenario : 'finished')}; else printf 'stopped\\n'; fi ;;
  history) printf 'Title [Tập 09]\\t/series\\tposter\\n' ;;
 esac
 `, { mode: 0o755 });
     const result = await run(home, `
-      ANIME_CLI=${quote(cli)}; _spinner() { :; }; sleep() { :; }; _terminal() { :; }
+      ANIME_CLI=${quote(cli)}; _spinner() { :; }; sleep() { echo PAUSE >&2; }; _terminal() { echo "$*" >&2; }
       _pick_episode() {
         if [ -e ${quote(path.join(home, 'picked'))} ]; then return 1; fi
         touch ${quote(path.join(home, 'picked'))}
+        if [[ ${quote(scenario)} == du ]]; then echo ctrl-d; fi
         printf '%s\n' "$3" | grep ${quote(initial)}
       }
       _next_countdown() { echo countdown >>${quote(log)}; return ${scenario === 'cancel' ? 1 : 0}; }
@@ -226,6 +229,13 @@ esac
     `);
     assert.equal(result.code, 0, result.output);
     const calls = await readFile(log, 'utf8');
+    if (scenario === 'du') {
+      assert.doesNotMatch(calls, /^streams\t/m);
+      assert.match(calls, /play-episode\tdu:\t\/series\thttps:\/\/new.test\/ep-five\tTập 05\t/);
+      assert.match(calls, /countdown\nplay-episode\tdu:\t\/series\thttps:\/\/new.test\/special-nine\tTập 09\t/);
+      assert.equal((calls.match(/^history-add\t/gm) || []).length, 2);
+      return;
+    }
     const advances = ['finished', 'stream-error'].includes(scenario);
     assert.equal((calls.match(/^streams\t/gm) || []).length, advances ? 2 : 1, calls);
     assert.equal((calls.match(/^countdown$/gm) || []).length, ['finished', 'cancel', 'stream-error'].includes(scenario) ? 1 : 0, calls);
@@ -233,6 +243,7 @@ esac
     if (scenario === 'finished') assert.match(calls, /play-episode\tfresh:https:\/\/new.test\/special-nine\t\/series\thttps:\/\/new.test\/special-nine\tTập 09\t/);
     if (scenario === 'cancel') assert.match(calls, /episodes-progress\t\/series\thttps:\/\/new.test\/special-nine/);
     if (scenario === 'stream-error') assert.match(result.output, /NEXT_SOURCE_ERROR/);
+    if (scenario === 'failed') assert.match(result.output, /DU: HTTP 403\nPAUSE/, 'do not clear the error before pausing');
     if (scenario === 'stream-error' || scenario === 'failed') {
       assert.ok(calls.includes('episodes-progress\t/series\t' + (advances ? 'https://new.test/special-nine' : initial)));
     }

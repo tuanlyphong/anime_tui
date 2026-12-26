@@ -106,8 +106,14 @@ async function main() {
               default: throw new Error(`Unknown option ${flag}`);
             }
           }
-          const { playEpisode } = await import("./lib/playback.js");
-          const { outcome, error } = await playEpisode(options);
+          const { playEpisode, playDu } = await import("./lib/playback.js");
+          let result = streamUrl === "du:" ? await playDu(options) : await playEpisode(options);
+          if (options.progressive !== false && result.error?.code === "ABYSS_INCOMPLETE" && result.error.emitted === 0) {
+            console.error(result.error.message);
+            console.error("HDX returned no video. Trying DU…");
+            result = await playDu(options);
+          }
+          const { outcome, error } = result;
           if (error) console.error(error.message);
           console.log(outcome);
           if (outcome === "failed") process.exitCode = 1;

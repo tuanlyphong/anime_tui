@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -13,7 +13,7 @@ async function fixture(t) {
   t.after(() => rm(home, { recursive: true, force: true }));
   const env = { ...process.env, HOME: home };
   const run = (args) => exec(process.execPath, args, { env, timeout: 12000 }).catch(error => error);
-  return { home, run, seed: code => run(['--input-type=module', '-e', code]) };
+  return { home, env, run, seed: code => run(['--input-type=module', '-e', code]) };
 }
 
 test('episodes-progress preserves original labels, order, and domain-independent preferred override', async t => {
@@ -57,3 +57,31 @@ test('play-episode invalid options still return a machine failure with stderr di
   assert.equal(result.code, 1);
   assert.match(result.stderr, /option/i);
 });
+
+test('DU reports missing optional dependencies without changing saved progress', async t => {
+  const { env, home, seed, run } = await fixture(t);
+  await seed(`import { saveProgress } from './lib/progress.js'; await saveProgress('/series', '/tap-05-501.html', {positionSeconds:20});`);
+  const state = path.join(home, '.local/share/anime-tui/playback-state.json');
+  const before = await readFile(state, 'utf8');
+  const cache = path.join(home, '.cache/anime-tui');
+  await mkdir(cache, { recursive: true });
+  await writeFile(path.join(cache, 'live-domain.json'), JSON.stringify({ origin: 'https://du.test', updated: Date.now() }));
+  env.PATH = home;
+  const result = await run(['anime.js', 'play-episode', 'du:', '/series', '/tap-05-501.html', 'Tập 05']);
+  assert.equal(result.stdout, 'failed\n');
+  assert.match(result.stderr, /DU:.*PySide6/);
+  assert.equal(await readFile(state, 'utf8'), before);
+});
+
+for (const [mode, progressive] of [['incomplete', '1'], ['http-down', '0']]) {
+  test(`play-episode leaves DU alone for ${mode} with progressive=${progressive}`, async t => {
+    const { home, env, run } = await fixture(t);
+    await symlink(path.resolve('test/fixtures/fake-java.js'), path.join(home, 'java'));
+    Object.assign(env, { PATH: `${home}:${env.PATH}`, TMPDIR: home, FAKE_JAVA_MODE: mode });
+    const result = await run(['anime.js', 'play-episode', 'https://abyssplayer.com/id', '/series', '/tap-05-501.html', 'Tập 05',
+      '--jar', 'fixture.jar', '--player', player, '--player-arg', '--fixture=drain-eof', '--progressive', progressive]);
+    assert.equal(result.stdout, 'failed\n');
+    assert.match(result.stderr, /ABYSS_INCOMPLETE/);
+    assert.doesNotMatch(result.stderr, /Trying DU/);
+  });
+}

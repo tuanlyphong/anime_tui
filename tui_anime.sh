@@ -216,7 +216,7 @@ _pick_anime() {
 }
 
 # ── stage 2 – pick an episode ─────────────────────────────────────────────────
-# stdout: display TAB url TAB original label TAB preferred marker
+# stdout: action line, then display TAB url TAB original label TAB preferred marker
 _pick_episode() {
   local anime_url="$1" anime_title="$2"
   local episodes="${3-}"
@@ -247,7 +247,8 @@ _pick_episode() {
     --layout=reverse \
     --border \
     --prompt 'Episode > ' \
-    --header "${anime_title}  ·  ${count} episodes  ·  Enter to play  ·  Esc to go back" \
+    --header "Enter: mpv  ·  Ctrl-D: DU  ·  Esc: back  ·  ${anime_title}  ·  ${count} episodes" \
+    --expect=ctrl-d \
     --with-nth=1 \
     --bind 'ctrl-j:down,ctrl-k:up'
 }
@@ -283,9 +284,10 @@ _tracked_play() {
   wait "$_playback_pid"
   rc=$?
   _playback_pid=''
+  # Leave the diagnostic visible until the episode picker redraws.
+  [ "$rc" -eq 0 ] || return "$rc"
   _terminal tput smcup
   _terminal clear
-  return "$rc"
 }
 
 _play() {
@@ -445,7 +447,7 @@ _next_countdown() {
 
 _watch_anime() {
   local anime_title="$1" anime_url="$2" poster="$3" episode_title="$1"
-  local rows ep_line='' focus='' ep_url ep_label display preferred
+  local rows ep_line='' focus='' ep_url ep_label display preferred du=0
   local rc stream stream_error result outcome next_line next_url next_label row found
   while true; do
     if [ -z "$ep_line" ]; then
@@ -453,6 +455,9 @@ _watch_anime() {
       rows=$($ANIME_CLI episodes-progress "$anime_url" "$focus") || { _warn 'Failed to load episodes.'; sleep 2; break; }
       ep_line=$(_pick_episode "$anime_url" "$episode_title" "$rows") || break
       focus=''
+      du=0
+      [[ "$ep_line" == ctrl-d$'\n'* ]] && du=1
+      ep_line=${ep_line#*$'\n'}
       [ -n "$ep_line" ] || break
     fi
     IFS=$'\t' read -r display ep_url ep_label preferred <<<"$ep_line"
@@ -460,24 +465,27 @@ _watch_anime() {
     ep_line=''
     _terminal tput smcup
     _terminal clear
-    _playback_output=$(mktemp) || return 1
-    _stream_errors=$(mktemp) || { rm -f "$_playback_output"; return 1; }
-    $ANIME_CLI streams "$ep_url" >"$_playback_output" 2>"$_stream_errors" &
-    _playback_pid=$!
-    _spinner "$_playback_pid" 'Fetching stream…'
-    wait "$_playback_pid"
-    rc=$?
-    _playback_pid=''
-    stream=$(<"$_playback_output")
-    stream_error=$(<"$_stream_errors")
-    rm -f "$_playback_output" "$_stream_errors"
-    _playback_output='' _stream_errors=''
-    if [ "$rc" -ne 0 ] || [ -z "$stream" ]; then
-      [ -z "$stream_error" ] || _warn "$stream_error"
-      _warn "Stream fetch failed for: $ep_url"
-      focus="$ep_url"
-      sleep 2
-      continue
+    stream='du:'
+    if (( !du )); then
+      _playback_output=$(mktemp) || return 1
+      _stream_errors=$(mktemp) || { rm -f "$_playback_output"; return 1; }
+      $ANIME_CLI streams "$ep_url" >"$_playback_output" 2>"$_stream_errors" &
+      _playback_pid=$!
+      _spinner "$_playback_pid" 'Fetching stream…'
+      wait "$_playback_pid"
+      rc=$?
+      _playback_pid=''
+      stream=$(<"$_playback_output")
+      stream_error=$(<"$_stream_errors")
+      rm -f "$_playback_output" "$_stream_errors"
+      _playback_output='' _stream_errors=''
+      if [ "$rc" -ne 0 ] || [ -z "$stream" ]; then
+        [ -z "$stream_error" ] || _warn "$stream_error"
+        _warn "Stream fetch failed. Press Ctrl-D to try DU for $ep_label."
+        focus="$ep_url"
+        sleep 2
+        continue
+      fi
     fi
     _play_and_record "$stream" "$anime_title" "$anime_url" "$poster" "$ep_label" "$ep_url" quiet || { focus="$ep_url"; sleep 2; continue; }
     result="$PLAYBACK_RESULT"

@@ -19,6 +19,8 @@ or:
 The package installs `anime-tui`, the bundled Abyss downloader, Node.js, fzf, mpv
 and a Java runtime. Chromium is optional for sites that need a browser to load
 episodes or resolve a stream. Poster previews use `chafa` and `curl`.
+For DU playback, `python3` also needs PySide6 and Qt WebEngine 6.8 or newer
+(Arch packages `pyside6` and `qt6-webengine`).
 
 ## Run
 
@@ -37,7 +39,15 @@ In the search screen:
 - Press `Ctrl-J` / `Ctrl-K` to move down/up.
 - Press Escape to go back or exit.
 
-The selected episode is played with mpv. History is updated automatically.
+In the episode list, press **Enter** for HDX in mpv or **Ctrl-D** to start
+directly on DU. Both use the same history and resume positions.
+
+DU requires the site's embedded player. The TUI shows just the video in a
+private Qt WebEngine window, without opening a tab or using your browser profile.
+Use **Space** to pause or resume, **← / →** to seek five seconds, **M** to mute,
+**F** for fullscreen, **Esc** to leave fullscreen and **Q** to quit.
+Selecting DU with Ctrl-D keeps it selected for auto-next until you return to the
+episode list. The mpv configuration and custom key bindings apply to HDX.
 
 ## Resume and auto-next
 
@@ -68,7 +78,7 @@ confirmed, without requiring the whole download. Cancelling preparation preserve
 the previous resume data. If the target cannot be reached, an error is shown
 instead of silently restarting at zero; download-first mode can help.
 
-The enhanced workflow requires **mpv JSON IPC**. A custom `PLAYER` must be an
+HDX playback requires **mpv JSON IPC**. A custom `PLAYER` must be an
 mpv-compatible executable supporting its IPC options and protocol; an arbitrary
 video player is not sufficient. Temporary player sockets, disk caches, and
 downloader data are cleaned up on normal exit. Download failures can leave the
@@ -85,8 +95,13 @@ The downloader runs in the background. If the next playable segment is missing
 for 30 seconds, anime-tui stops that attempt and applies the retry rules below.
 Pausing playback or filling mpv's cache does not count as a download stall.
 Before playback starts, four consecutive HTTP 5xx failures on distinct segments
-including the first one trigger an early switch to the next quality. If the last
-quality fails the same way, the episode stays selected for a retry.
+including the first one trigger an early switch to the next quality.
+
+If every available HDX quality returns zero bytes in progressive mode, the TUI
+automatically tries the same episode on DU. It never switches after sending
+video to mpv or in download-first mode. If DU cannot start, the episode stays
+selected and the previous resume position is preserved. After an automatic
+fallback, the next episode starts with HDX again.
 
 The packet cache can grow throughout the episode. Allow temporary space for it
 and the downloader's segments and merged file. If `/tmp` is small, set `TMPDIR`
@@ -119,7 +134,7 @@ Configuration can be supplied through environment variables or a `.env` file bes
 | `ABYSS_QUALITY` | `h` | Abyss quality: `h`, `m`, or `l` |
 | `ABYSS_PROGRESSIVE` | `1` | Set to `0` to wait for a complete file |
 | `PLAYWRIGHT_EXECUTABLE_PATH` | system Chromium when available | Browser executable used for episode and stream discovery |
-| `ANIME_TUI_PROXY` | unset | Browser proxy for episode and stream discovery. Forces browser lookup; does not proxy search, gateway discovery or video downloads. |
+| `ANIME_TUI_PROXY` | unset | Browser proxy for episode and stream discovery and DU playback (HTTP or SOCKS5). Forces browser lookup; does not proxy search, gateway discovery or HDX downloads. |
 | `ANIME_TUI_REQUEST_TIMEOUT_MS` | `15000` | Timeout per HTTP request, including response-body reads |
 | `ANIME_TUI_SEARCH_PAGES` | `10` | Search result pages (30 titles each) fetched per query in addition to the quick suggestions |
 
