@@ -247,12 +247,25 @@ _pick_episode() {
     --layout=reverse \
     --border \
     --prompt 'Episode > ' \
-    --header "${anime_title}  ·  ${count} episodes  ·  Enter to play  ·  Esc to go back" \
+    --header "Enter: mpv  ·  Ctrl-O: web (DU)  ·  Esc: back  ·  ${anime_title}  ·  ${count} episodes" \
+    --expect=ctrl-o \
     --with-nth=1 \
     --bind 'ctrl-j:down,ctrl-k:up'
 }
 
 # ── stage 3 – play ────────────────────────────────────────────────────────────
+
+_open_episode() {
+  local url="$1"
+  if [[ ! "$url" =~ ^https?://[a-zA-Z0-9.-]+/[^[:space:]]+$ ]]; then
+    _warn 'Invalid episode URL.'
+    return 1
+  fi
+  xdg-open "$url" </dev/null >/dev/null 2>&1 || {
+    _warn "Open this episode in your browser: $url"
+    return 1
+  }
+}
 
 # Scalar environment options retain whitespace splitting, without globbing or
 # evaluation. Bash arrays in .env preserve spaces within individual arguments.
@@ -445,7 +458,7 @@ _next_countdown() {
 
 _watch_anime() {
   local anime_title="$1" anime_url="$2" poster="$3" episode_title="$1"
-  local rows ep_line='' focus='' ep_url ep_label display preferred
+  local rows ep_line='' focus='' ep_url ep_label display preferred action=''
   local rc stream stream_error result outcome next_line next_url next_label row found
   while true; do
     if [ -z "$ep_line" ]; then
@@ -453,11 +466,18 @@ _watch_anime() {
       rows=$($ANIME_CLI episodes-progress "$anime_url" "$focus") || { _warn 'Failed to load episodes.'; sleep 2; break; }
       ep_line=$(_pick_episode "$anime_url" "$episode_title" "$rows") || break
       focus=''
+      action=${ep_line%%$'\n'*}
+      ep_line=${ep_line#*$'\n'}
       [ -n "$ep_line" ] || break
     fi
     IFS=$'\t' read -r display ep_url ep_label preferred <<<"$ep_line"
     ep_label="${ep_label:-$display}"
     ep_line=''
+    if [[ "$action" == ctrl-o ]]; then
+      _open_episode "$ep_url" || sleep 2
+      focus="$ep_url"
+      continue
+    fi
     _terminal tput smcup
     _terminal clear
     _playback_output=$(mktemp) || return 1
@@ -475,10 +495,17 @@ _watch_anime() {
     if [ "$rc" -ne 0 ] || [ -z "$stream" ]; then
       [ -z "$stream_error" ] || _warn "$stream_error"
       _warn "Stream fetch failed for: $ep_url"
+      rc=1
+    else
+      _play_and_record "$stream" "$anime_title" "$anime_url" "$poster" "$ep_label" "$ep_url" quiet
+      rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then
+      _warn "Press Ctrl-O in the episode list to open $ep_label on the website (DU)."
+      focus="$ep_url"
       sleep 2
       continue
     fi
-    _play_and_record "$stream" "$anime_title" "$anime_url" "$poster" "$ep_label" "$ep_url" quiet || { sleep 2; continue; }
     result="$PLAYBACK_RESULT"
     IFS=$'\t' read -r episode_title outcome <<<"$result"
     [ "$outcome" = finished ] || continue

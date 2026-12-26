@@ -410,7 +410,24 @@ test("V13 player close cancels pending retry", async (t) => {
   assert.equal(await pathExists(workDir), false);
 });
 
+test("HTTP 500 on all initial segments stops each quality early and keeps credentials out of logs", async t => {
+  const setup = await setupFakeJava(t);
+  const result = await runCli({ ...setup, mode: "http-down" });
+  const workDir = await readFile(setup.marker, "utf8");
+  t.after(() => rm(workDir, { recursive: true, force: true }));
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout.length, 0);
+  assert.match(result.stderr, /HTTP 500/);
+  assert.match(result.stderr, /ABYSS_INCOMPLETE/);
+  assert.equal(await readFile(`${setup.marker}.qualities`, "utf8"), "h\nm\nl\n");
+  assert.equal(await readFile(`${setup.marker}.signals`, "utf8"), "SIGTERM\n".repeat(3));
+  const log = await readFile(path.join(workDir, "abyss-dl.log"), "utf8");
+  assert.match(log, /HTTP 500/);
+  assert.doesNotMatch(log + result.stderr, /private/);
+});
+
 for (const [quality, mode, expected, success] of [
+  ["h", "http-medium", "hm", true],
   ["h", "fallback-medium", "hm", true],
   ["h", "fallback-empty", "hm", true],
   ["h", "fallback-low", "hml", true],

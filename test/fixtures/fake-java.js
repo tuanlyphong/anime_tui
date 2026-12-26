@@ -45,6 +45,19 @@ if (mode === "nonzero") {
 
 const quality = process.argv[5];
 if (marker) await fs.appendFile(`${marker}.qualities`, `${quality}\n`);
+if (mode.startsWith("http-")) {
+  if (!process.argv.includes("--verbose")) process.exit(2);
+  console.log("\x1b[35mDEBUG: [0] Starting request to https://cdn.test/private with token token: private\x1b[0m");
+  const unavailable = mode === "http-down" || (mode === "http-medium" && quality === "h");
+  for (const index of [2, 0, 3, 1]) {
+    const status = unavailable || index !== 0 ? 500 : 200;
+    console.log(`\r\x1b[31mDEBUG: [${index}] Received response with status ${status}\x1b[0m`);
+  }
+  if (unavailable) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    process.exit(0);
+  }
+}
 if (mode.startsWith("fallback")) {
   const works = mode === "fallback-medium" || mode === "fallback-empty" ? "m" : mode === "fallback-low" ? "l" : null;
   if (quality !== works) {
