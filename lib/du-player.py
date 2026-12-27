@@ -47,6 +47,12 @@ sample = """
   const v = document.querySelector('video');
   if (!v) return;
   if (v.error) return 'error';
+  if (!window.styledDU) {
+    const style = document.createElement('style');
+    style.textContent = '#avs-pause-ad { display:none!important }';
+    document.head.append(style);
+    window.styledDU = true;
+  }
   if (!v.playingDU && v.paused && !v.ended && (v.currentSrc || v.src)) {
     // The player can pause during its initial seek.
     v.play().catch(() => {});

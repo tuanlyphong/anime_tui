@@ -16,6 +16,8 @@ test('real browser waits for body and recovers when navigation interrupts stream
   { skip: !existsSync(browserPath) }, async t => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'stream-navigation-'));
     let posts = 0;
+    let signalFirstPost;
+    const firstPost = new Promise(resolve => { signalFirstPost = resolve; });
     const server = createServer(async (req, res) => {
       if (req.url === '/ajax/player') {
         let body = '';
@@ -26,9 +28,8 @@ test('real browser waits for body and recovers when navigation interrupts stream
         }
         posts++;
         if (posts === 1) {
-          // The page polls this counter and navigates while fetch is pending.
-          const timer = setTimeout(() => res.end('{}'), 1000);
-          res.on('close', () => clearTimeout(timer));
+          // Leave the request pending until navigation interrupts it.
+          signalFirstPost();
           return;
         }
         res.setHeader('Content-Type', 'application/json');
@@ -36,11 +37,12 @@ test('real browser waits for body and recovers when navigation interrupts stream
           success: true, html: '<button class="btn3dsv" data-href="x" data-play="y" data-id="z">HDX</button>',
         } : { link: 'https://abyssplayer.com/next' }));
       } else if (req.url === '/status') {
-        res.end(String(posts));
+        await firstPost;
+        res.end();
       } else {
         res.setHeader('Content-Type', 'text/html');
         res.end(`<html><body>Episode<script>
-          ${req.url === '/ready' ? '' : `setInterval(async()=>{if(Number(await (await fetch('/status')).text())>0) location.href='/ready';},20);`}
+          ${req.url === '/ready' ? '' : `fetch('/status').then(() => location.href='/ready');`}
         </script></body></html>`);
       }
     });
@@ -86,7 +88,7 @@ test('empty HDX resumes in the DU iframe; a missing player or failed video prese
   await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x90:rate=10', '-t', '6',
     '-c:v', 'libvpx', '-g', '10', 'video.webm'], { cwd: home });
   await symlink(path.resolve('test/fixtures/fake-java.js'), path.join(home, 'java'));
-  let blocked = 'frame', playedAt;
+  let blocked = 'frame', playedAt, pauseLayout;
   const server = createServer(async (req, res) => {
     if (req.url.startsWith('http://du.test/')) req.url = req.url.slice('http://du.test'.length);
     if (req.url === '/tap-01-34182.html') {
@@ -99,7 +101,18 @@ test('empty HDX resumes in the DU iframe; a missing player or failed video prese
     } else if (req.url === '/player/episode') {
       if (blocked === 'frame') return res.writeHead(403, { 'Content-Type': 'text/html' }).end('<div id="challenge-stage">Forbidden</div>');
       res.setHeader('Content-Type', 'text/html');
-      res.end(`<video src="/video.webm?private" onseeked="this.pause(); fetch('/seek/'+this.currentTime)"></video>`);
+      res.end(`<video src="/video.webm?private"></video><div class="jw-controlbar">Controls</div>
+        <script>
+          document.querySelector('video').onseeked = function () {
+            this.pause();
+            const ad = document.createElement('div');
+            ad.id = 'avs-pause-ad';
+            ad.style.display = 'flex';
+            document.body.append(ad);
+            const layout = [ad, this, document.querySelector('.jw-controlbar')].map(el => el.offsetWidth > 0);
+            fetch('/seek/' + this.currentTime, { headers: { 'X-Pause-Layout': layout.join(',') } });
+          };
+        </script>`);
     } else if (req.url === '/video.webm?private') {
       if (blocked === 'segment') return res.writeHead(403).end();
       const video = await readFile(path.join(home, 'video.webm'));
@@ -111,6 +124,7 @@ test('empty HDX resumes in the DU iframe; a missing player or failed video prese
       res.end(video);
     } else if (req.url.startsWith('/seek/')) {
       playedAt = Number(req.url.slice(6));
+      pauseLayout = req.headers['x-pause-layout'];
       res.end();
     } else res.writeHead(404).end();
   });
@@ -139,6 +153,7 @@ test('empty HDX resumes in the DU iframe; a missing player or failed video prese
   assert.doesNotMatch(stderr, /private/);
   assert.match(stderr, /Trying DU/);
   assert.ok(playedAt >= 3 && playedAt < 4, `expected resume at 3s, got ${playedAt}`);
+  assert.equal(pauseLayout, 'false,true,true', 'hide the dynamic pause ad and keep the video and controls visible');
   assert.equal(JSON.parse(await readFile(state, 'utf8')).anime['/series'].episodes['34182'].state, 'watched');
   blocked = 'segment';
   await writeFile(state, before);
